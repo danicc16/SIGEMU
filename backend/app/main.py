@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordBearer,OAuth2PasswordRequestForm
 from jose import jwt,JWTError
 from passlib.context import CryptContext
-from pydantic import BaseModel,EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import create_engine,text
 from sqlalchemy.orm import sessionmaker,Session
 URL=os.getenv("DATABASE_URL","postgresql+psycopg2://postgres:postgres@localhost:5432/sigemu")
@@ -26,7 +26,33 @@ def user(token:str=Depends(oauth),s:Session=Depends(db)):
  if not r: raise HTTPException(401,"Usuario inválido")
  return dict(r)
 class Student(BaseModel):
- tipo_documento:str="CC"; numero_documento:str; nombres:str; apellidos:str; correo:Optional[EmailStr]=None
+    tipo_documento: str = "CC"
+    numero_documento: str
+    nombres: str
+    apellidos: str
+    correo: Optional[EmailStr] = None
+
+
+class ProgramaCreate(BaseModel):
+    codigo: str
+    nombre: str
+    nivel: str
+    duracion_semestres: int
+
+
+class PeriodoCreate(BaseModel):
+    nombre: str
+    fecha_inicio: str
+    fecha_fin: str
+    estado: str = "ABIERTO"
+
+
+class MatriculaCreate(BaseModel):
+    estudiante_id: int = Field(gt=0)
+    programa_id: int = Field(gt=0)
+    periodo_id: int = Field(gt=0)
+    valor_base: float = Field(gt=0)
+    descuento: float = Field(default=0, ge=0)
 @app.on_event("startup")
 def boot():
  with engine.begin() as c:
@@ -213,3 +239,224 @@ def eliminar_programa(
     session.commit()
 
     return None
+@app.get("/api/v1/periodos")
+def listar_periodos(
+    session: Session = Depends(db),
+    usuario=Depends(user)
+):
+    resultado = session.execute(
+        text("""
+            SELECT
+                id,
+                nombre,
+                fecha_inicio,
+                fecha_fin,
+                estado
+            FROM sigemu.periodos_academicos
+            ORDER BY fecha_inicio DESC
+        """)
+    ).mappings().all()
+
+    return [dict(periodo) for periodo in resultado]
+
+
+@app.post("/api/v1/periodos", status_code=201)
+def crear_periodo(
+    periodo: PeriodoCreate,
+    session: Session = Depends(db),
+    usuario=Depends(user)
+):
+    estado = periodo.estado.upper().strip()
+
+    if estado not in {
+        "ABIERTO",
+        "CERRADO",
+        "FINALIZADO"
+    }:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "El estado debe ser ABIERTO, "
+                "CERRADO o FINALIZADO"
+            )
+        )
+
+    if periodo.fecha_fin <= periodo.fecha_inicio:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "La fecha final debe ser posterior "
+                "a la fecha inicial"
+            )
+        )
+
+    existente = session.execute(
+        text("""
+            SELECT id
+            FROM sigemu.periodos_academicos
+            WHERE nombre = :nombre
+        """),
+        {
+            "nombre": periodo.nombre.strip()
+        }
+    ).first()
+
+    if existente:
+        raise HTTPException(
+            status_code=409,
+            detail="Ya existe un período con ese nombre"
+        )
+
+    try:
+        resultado = session.execute(
+            text("""
+                INSERT INTO sigemu.periodos_academicos
+                (
+                    nombre,
+                    fecha_inicio,
+                    fecha_fin,
+                    estado
+                )
+                VALUES
+                (
+                    :nombre,
+                    CAST(:fecha_inicio AS DATE),
+                    CAST(:fecha_fin AS DATE),
+                    :estado
+                )
+                RETURNING
+                    id,
+                    nombre,
+                    fecha_inicio,
+                    fecha_fin,
+                    estado
+            """),
+            {
+                "nombre": periodo.nombre.strip(),
+                "fecha_inicio": periodo.fecha_inicio,
+                "fecha_fin": periodo.fecha_fin,
+                "estado": estado
+            }
+        ).mappings().one()
+
+        session.commit()
+
+        return dict(resultado)
+
+    except HTTPException:
+        session.rollback()
+        raise
+
+    except Exception as error:
+        session.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                "No fue posible crear el período: "
+                f"{error}"
+            )
+        )
+
+
+@app.put("/api/v1/periodos/{periodo_id}")
+def actualizar_periodo(
+    periodo_id: int,
+    periodo: PeriodoCreate,
+    session: Session = Depends(db),
+    usuario=Depends(user)
+):
+    estado = periodo.estado.upper().strip()
+
+    if estado not in {
+        "ABIERTO",
+        "CERRADO",
+        "FINALIZADO"
+    }:
+        raise HTTPException(
+            status_code=422,
+            detail="Estado de período no válido"
+        )
+
+    if periodo.fecha_fin <= periodo.fecha_inicio:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "La fecha final debe ser posterior "
+                "a la fecha inicial"
+            )
+        )
+
+    resultado = session.execute(
+        text("""
+            UPDATE sigemu.periodos_academicos
+            SET
+                nombre = :nombre,
+                fecha_inicio = CAST(:fecha_inicio AS DATE),
+                fecha_fin = CAST(:fecha_fin AS DATE),
+                estado = :estado
+            WHERE id = :periodo_id
+            RETURNING
+                id,
+                nombre,
+                fecha_inicio,
+                fecha_fin,
+                estado
+        """),
+        {
+            "periodo_id": periodo_id,
+            "nombre": periodo.nombre.strip(),
+            "fecha_inicio": periodo.fecha_inicio,
+            "fecha_fin": periodo.fecha_fin,
+            "estado": estado
+        }
+    ).mappings().first()
+
+    if not resultado:
+        session.rollback()
+
+        raise HTTPException(
+            status_code=404,
+            detail="Período académico no encontrado"
+        )
+
+    session.commit()
+
+    return dict(resultado)
+
+
+@app.delete(
+    "/api/v1/periodos/{periodo_id}",
+    status_code=204
+)
+def cerrar_periodo(
+    periodo_id: int,
+    session: Session = Depends(db),
+    usuario=Depends(user)
+):
+    resultado = session.execute(
+        text("""
+            UPDATE sigemu.periodos_academicos
+            SET estado = 'CERRADO'
+            WHERE
+                id = :periodo_id
+                AND estado <> 'FINALIZADO'
+            RETURNING id
+        """),
+        {
+            "periodo_id": periodo_id
+        }
+    ).first()
+
+    if not resultado:
+        session.rollback()
+
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "Período no encontrado "
+                "o ya finalizado"
+            )
+        )
+
+    session.commit()
