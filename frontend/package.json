@@ -1,0 +1,1 @@
+{"name":"sigemu","private":true,"version":"1.0.0","type":"module","scripts":{"dev":"vite","build":"tsc && vite build"},"dependencies":{"@vitejs/plugin-react":"latest","vite":"latest","typescript":"latest","react":"latest","react-dom":"latest","axios":"latest"},"devDependencies":{"@types/react":"latest","@types/react-dom":"latest"}}

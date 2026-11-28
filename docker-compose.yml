@@ -1,0 +1,42 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: sigemu-db
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-sigemu}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    ports: ["5432:5432"]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./database/02_seed.sql:/docker-entrypoint-initdb.d/02_seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d sigemu"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  backend:
+    build: ./backend
+    container_name: sigemu-backend
+    env_file: .env
+    ports: ["8000:8000"]
+    depends_on:
+      db: {condition: service_healthy}
+  frontend:
+    build:
+      context: ./frontend
+      args: {VITE_API_URL: "${VITE_API_URL:-http://localhost:8000/api/v1}"}
+    container_name: sigemu-frontend
+    ports: ["5173:80"]
+    depends_on: [backend]
+  pgadmin:
+    image: dpage/pgadmin4:8
+    container_name: sigemu-pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@sigemu.local}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-admin123}
+    ports: ["5050:80"]
+    depends_on: [db]
+volumes:
+  postgres_data:
