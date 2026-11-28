@@ -60,3 +60,156 @@ def delete(sid:int,s:Session=Depends(db),u=Depends(user)):
 @app.get("/api/v1/programas")
 def programs(s:Session=Depends(db),u=Depends(user)):
  return [dict(x) for x in s.execute(text("SELECT * FROM sigemu.programas WHERE fecha_eliminacion IS NULL")).mappings()]
+class ProgramaCreate(BaseModel):
+    codigo: str
+    nombre: str
+    nivel: str
+    duracion_semestres: int
+
+
+@app.post("/api/v1/programas", status_code=201)
+def crear_programa(
+    programa: ProgramaCreate,
+    session: Session = Depends(db),
+    usuario=Depends(user)
+):
+    programa_existente = session.execute(
+        text("""
+            SELECT id
+            FROM sigemu.programas
+            WHERE codigo = :codigo
+        """),
+        {
+            "codigo": programa.codigo
+        }
+    ).first()
+
+    if programa_existente:
+        raise HTTPException(
+            status_code=409,
+            detail="Ya existe un programa con ese código"
+        )
+
+    nuevo_programa = session.execute(
+        text("""
+            INSERT INTO sigemu.programas
+            (
+                codigo,
+                nombre,
+                nivel,
+                duracion_semestres,
+                activo
+            )
+            VALUES
+            (
+                :codigo,
+                :nombre,
+                :nivel,
+                :duracion_semestres,
+                TRUE
+            )
+            RETURNING
+                id,
+                codigo,
+                nombre,
+                nivel,
+                duracion_semestres,
+                activo
+        """),
+        {
+            "codigo": programa.codigo.upper().strip(),
+            "nombre": programa.nombre.strip(),
+            "nivel": programa.nivel.upper().strip(),
+            "duracion_semestres": programa.duracion_semestres
+        }
+    ).mappings().one()
+
+    session.commit()
+
+    return dict(nuevo_programa)
+
+
+@app.put("/api/v1/programas/{programa_id}")
+def actualizar_programa(
+    programa_id: int,
+    programa: ProgramaCreate,
+    session: Session = Depends(db),
+    usuario=Depends(user)
+):
+    programa_actualizado = session.execute(
+        text("""
+            UPDATE sigemu.programas
+            SET
+                codigo = :codigo,
+                nombre = :nombre,
+                nivel = :nivel,
+                duracion_semestres = :duracion_semestres
+            WHERE
+                id = :programa_id
+                AND fecha_eliminacion IS NULL
+            RETURNING
+                id,
+                codigo,
+                nombre,
+                nivel,
+                duracion_semestres,
+                activo
+        """),
+        {
+            "programa_id": programa_id,
+            "codigo": programa.codigo.upper().strip(),
+            "nombre": programa.nombre.strip(),
+            "nivel": programa.nivel.upper().strip(),
+            "duracion_semestres": programa.duracion_semestres
+        }
+    ).mappings().first()
+
+    if not programa_actualizado:
+        session.rollback()
+
+        raise HTTPException(
+            status_code=404,
+            detail="Programa no encontrado"
+        )
+
+    session.commit()
+
+    return dict(programa_actualizado)
+
+
+@app.delete(
+    "/api/v1/programas/{programa_id}",
+    status_code=204
+)
+def eliminar_programa(
+    programa_id: int,
+    session: Session = Depends(db),
+    usuario=Depends(user)
+):
+    resultado = session.execute(
+        text("""
+            UPDATE sigemu.programas
+            SET
+                fecha_eliminacion = NOW(),
+                activo = FALSE
+            WHERE
+                id = :programa_id
+                AND fecha_eliminacion IS NULL
+            RETURNING id
+        """),
+        {
+            "programa_id": programa_id
+        }
+    ).first()
+
+    if not resultado:
+        session.rollback()
+
+        raise HTTPException(
+            status_code=404,
+            detail="Programa no encontrado"
+        )
+
+    session.commit()
+
+    return None
